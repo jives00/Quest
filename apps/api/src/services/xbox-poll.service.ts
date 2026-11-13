@@ -138,7 +138,7 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
           const achievements = await getAchievements(account.xuid, t.titleId);
           await upsertAchievements(account.userId, gameId, 'xbox', achievements);
         } catch (err) {
-          if (String(err).includes('429')) {
+          if (isRateLimit(err)) {
             // Out of quota — the rest would fail too. Pick up next poll.
             throttled = true;
             rarityTried.delete(gameId); // never actually fetched — retry next poll
@@ -178,6 +178,21 @@ async function syncPresence(account: XboxAccount, nameToGame?: Map<string, numbe
 // Loop runners
 // ---------------------------------------------------------------------------
 
+/** OpenXBL 429 = out of quota for now; the next poll recovers on its own. */
+const isRateLimit = (err: unknown) => String(err).includes('429');
+
+/**
+ * Log a poll failure. A rate limit is a warning without the word "error" in it, because DevDash
+ * counts any log line matching /error/i as an error.
+ */
+function logPollFailure(what: string, accountId: number, err: unknown): void {
+  if (isRateLimit(err)) {
+    console.warn(`Xbox ${what} (account ${accountId}): OpenXBL rate limit hit, retrying next poll`);
+  } else {
+    console.error(`Xbox ${what} failed (account ${accountId}):`, err);
+  }
+}
+
 async function runLibraryForAll(): Promise<void> {
   if (libraryBusy) {
     console.log('⏭️  Xbox library sync already in progress — skipping this run');
@@ -191,9 +206,8 @@ async function runLibraryForAll(): Promise<void> {
         await syncLibrary(account);
         await setHealth(account.id, 'green', null, true);
       } catch (err) {
-        console.error(`Xbox library poll failed (account ${account.id}):`, err);
-        const isRateLimit = String(err).includes('429');
-        await setHealth(account.id, isRateLimit ? 'amber' : 'red', String(err), false);
+        logPollFailure('library poll', account.id, err);
+        await setHealth(account.id, isRateLimit(err) ? 'amber' : 'red', String(err), false);
       }
     }
   } finally {
@@ -207,7 +221,7 @@ async function runPresenceForAll(): Promise<void> {
     try {
       await syncPresence(account);
     } catch (err) {
-      console.error(`Xbox presence poll failed (account ${account.id}):`, err);
+      logPollFailure('presence poll', account.id, err);
     }
   }
 }
@@ -236,9 +250,8 @@ async function runXboxSyncInner(userId?: number): Promise<{ accounts: number; ok
       await setHealth(account.id, 'green', null, true);
     } catch (err) {
       ok = false;
-      console.error(`Xbox manual sync failed (account ${account.id}):`, err);
-      const isRateLimit = String(err).includes('429');
-      await setHealth(account.id, isRateLimit ? 'amber' : 'red', String(err), false);
+      logPollFailure('manual sync', account.id, err);
+      await setHealth(account.id, isRateLimit(err) ? 'amber' : 'red', String(err), false);
     }
   }
   return { accounts: accounts.length, ok };
