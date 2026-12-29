@@ -71,6 +71,8 @@ async function setHealth(
 /** Titles whose achievements predate rarity capture, re-fetched per poll. OpenXBL's
  *  request quota is shared with presence polling, so the catch-up is paced. */
 const RARITY_BACKFILL_PER_POLL = 10;
+/** Titles with no stored achievements that were never fetched, fetched once each. */
+const FIRST_FETCH_PER_POLL = 10;
 /** Games whose rarity backfill was already attempted — persisted so restarts don't repeat it
  *  (Xbox 360 titles never carry rarity, so they'd be re-fetched every boot otherwise). */
 async function loadRarityTried(userId: number): Promise<Set<number>> {
@@ -121,6 +123,7 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
   const titles = await getTitleHistory();
   const nameToGame = new Map<string, number>();
   let rarityBackfills = 0;
+  let firstFetches = 0;
   const rarityTried = await loadRarityTried(account.userId);
   let throttled = false;
   const pollStart = Date.now();
@@ -147,7 +150,11 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
     if (t.currentAchievements > 0 && !throttled) {
       const state = await xboxAchievementState(account.userId, gameId);
       const playedRecently = t.lastPlayed != null && t.lastPlayed.getTime() >= since;
-      const neverFetched = state.stored === 0 && !rarityTried.has(gameId);
+      // Never fetched = nothing stored AND not in xbox_rarity_tried. Paced so a large
+      // backlog can't burst through the quota in one poll.
+      const neverFetched =
+        state.stored === 0 && !rarityTried.has(gameId) && firstFetches < FIRST_FETCH_PER_POLL;
+      if (neverFetched && !playedRecently) firstFetches++;
       let fetch = playedRecently || neverFetched;
       if (
         !fetch &&
@@ -162,7 +169,8 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
         try {
           const achievements = await getAchievements(account.xuid, t.titleId);
           await upsertAchievements(account.userId, gameId, 'xbox', achievements);
-          if (state.withPct === 0 || state.stored === 0) {
+          // Any successful fetch counts as tried, whatever it stored (even 0 achievements).
+          if (!rarityTried.has(gameId)) {
             await markRarityTried(account.userId, gameId);
             rarityTried.add(gameId);
           }
