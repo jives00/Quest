@@ -16,7 +16,7 @@ import {
 } from './now-playing.service';
 import { IGDB_PLATFORM_HINT } from '../platforms';
 
-const PRESENCE_INTERVAL_MS = 2 * 60_000; // ~2min
+const PRESENCE_INTERVAL_MS = 5 * 60_000; // ~5min (OpenXBL free tier is 150 req/hr)
 const LIBRARY_INTERVAL_MS = 15 * 60_000; // ~15min
 
 let presenceTimer: NodeJS.Timeout | null = null;
@@ -65,9 +65,22 @@ async function setHealth(
 /** Titles whose achievements predate rarity capture, re-fetched per poll. OpenXBL's
  *  request quota is shared with presence polling, so the catch-up is paced. */
 const RARITY_BACKFILL_PER_POLL = 10;
-/** Games already backfilled this process — Xbox 360 titles never carry rarity, and
- *  without this they'd be re-fetched every poll forever. */
-const rarityTried = new Set<number>();
+/** Games whose rarity backfill was already attempted — persisted so restarts don't repeat it
+ *  (Xbox 360 titles never carry rarity, so they'd be re-fetched every boot otherwise). */
+async function loadRarityTried(userId: number): Promise<Set<number>> {
+  const [rows] = await getPool().query<RowDataPacket[]>(
+    'SELECT game_id FROM xbox_rarity_tried WHERE user_id = ?',
+    [userId],
+  );
+  return new Set(rows.map(r => Number(r.game_id)));
+}
+
+async function markRarityTried(userId: number, gameId: number): Promise<void> {
+  await getPool().query(
+    'INSERT IGNORE INTO xbox_rarity_tried (user_id, game_id) VALUES (?, ?)',
+    [userId, gameId],
+  );
+}
 
 /** What we already hold for a game's Xbox achievements (gates the per-title fetch). */
 async function xboxAchievementState(
@@ -102,6 +115,7 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
   const titles = await getTitleHistory();
   const nameToGame = new Map<string, number>();
   let rarityBackfills = 0;
+  const rarityTried = await loadRarityTried(account.userId);
   let throttled = false;
 
   for (const t of titles) {
@@ -130,18 +144,17 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
         rarityBackfills < RARITY_BACKFILL_PER_POLL
       ) {
         rarityBackfills++;
-        rarityTried.add(gameId);
         fetch = true;
       }
       if (fetch) {
         try {
           const achievements = await getAchievements(account.xuid, t.titleId);
           await upsertAchievements(account.userId, gameId, 'xbox', achievements);
+          if (state.withPct === 0) await markRarityTried(account.userId, gameId);
         } catch (err) {
           if (isRateLimit(err)) {
             // Out of quota — the rest would fail too. Pick up next poll.
             throttled = true;
-            rarityTried.delete(gameId); // never actually fetched — retry next poll
             console.warn(`Xbox achievements: OpenXBL rate limit hit at title ${t.titleId}, resuming next poll`);
           } else {
             console.error(`Xbox achievements sync failed for title ${t.titleId}:`, err);
