@@ -17,13 +17,19 @@ import {
 import { IGDB_PLATFORM_HINT } from '../platforms';
 
 const PRESENCE_INTERVAL_MS = 5 * 60_000; // ~5min (OpenXBL free tier is 150 req/hr)
-const LIBRARY_INTERVAL_MS = 15 * 60_000; // ~15min
+const LIBRARY_INTERVAL_MS = 30 * 60_000; // ~30min
 
 let presenceTimer: NodeJS.Timeout | null = null;
 let libraryTimer: NodeJS.Timeout | null = null;
 // Guards against overlapping library syncs (boot run + 15-min timer + manual "Connect
 // & sync" can otherwise race and create duplicate provisional rows for the same game).
 let libraryBusy = false;
+/** Start time of each account's last library poll that reached every title without hitting the
+ *  rate limit. Unlocks require playing, so a title only needs its achievements re-fetched when
+ *  its lastPlayed is newer than this. In memory: after a restart we look back LOOKBACK_MS. */
+const lastCompleteLibraryPoll = new Map<number, number>();
+const LOOKBACK_MS = 24 * 3600_000;
+const PLAYED_MARGIN_MS = 60 * 60_000;
 
 interface XboxAccount {
   id: number;
@@ -117,6 +123,8 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
   let rarityBackfills = 0;
   const rarityTried = await loadRarityTried(account.userId);
   let throttled = false;
+  const pollStart = Date.now();
+  const since = (lastCompleteLibraryPoll.get(account.id) ?? pollStart - LOOKBACK_MS) - PLAYED_MARGIN_MS;
 
   for (const t of titles) {
     if (!t.name) continue;
@@ -133,10 +141,14 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
 
     // One OpenXBL call per title, against a quota presence polling also draws on —
     // fetching every title each poll ran it dry and 429'd most of them. So only
-    // fetch when there are unlocks we haven't stored, or rarity is still missing.
+    // fetch a title that was played since the last complete poll, one never fetched before
+    // (xbox_rarity_tried doubles as the "fetched once" marker, so a title that returns no
+    // achievements isn't retried forever), or one whose rarity is still missing.
     if (t.currentAchievements > 0 && !throttled) {
       const state = await xboxAchievementState(account.userId, gameId);
-      let fetch = state.stored === 0 || state.earned < t.currentAchievements;
+      const playedRecently = t.lastPlayed != null && t.lastPlayed.getTime() >= since;
+      const neverFetched = state.stored === 0 && !rarityTried.has(gameId);
+      let fetch = playedRecently || neverFetched;
       if (
         !fetch &&
         state.withPct === 0 &&
@@ -150,7 +162,10 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
         try {
           const achievements = await getAchievements(account.xuid, t.titleId);
           await upsertAchievements(account.userId, gameId, 'xbox', achievements);
-          if (state.withPct === 0) await markRarityTried(account.userId, gameId);
+          if (state.withPct === 0 || state.stored === 0) {
+            await markRarityTried(account.userId, gameId);
+            rarityTried.add(gameId);
+          }
         } catch (err) {
           if (isRateLimit(err)) {
             // Out of quota — the rest would fail too. Pick up next poll.
@@ -164,6 +179,7 @@ async function syncLibrary(account: XboxAccount): Promise<Map<string, number>> {
     }
   }
 
+  if (!throttled) lastCompleteLibraryPoll.set(account.id, pollStart);
   return nameToGame;
 }
 
