@@ -36,8 +36,9 @@
 import { similarity } from './matching.service';
 
 const BASE = 'https://www.dekudeals.com';
-const UA =
-  'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0 Safari/537.36';
+// Identify ourselves honestly: a spoofed Chrome UA draws a 403 from their bot
+// filter, while a plain self-identifying client is served normally.
+const UA = 'Quest/1.0 (personal wishlist price tracker)';
 const REQUEST_SPACING_MS = 2_000; // no Crawl-delay published; this is us being polite
 const TITLE_MATCH_THRESHOLD = 0.8; // same bar as the ITAD title lookup
 
