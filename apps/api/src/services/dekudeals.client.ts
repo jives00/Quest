@@ -70,7 +70,13 @@ function throttle(): Promise<void> {
 /** The `rack.session` cookie the faceted search requires. Minted on demand. */
 let sessionCookie: string | null = null;
 
+// After a 403 the site is refusing us outright; hammering it with two requests
+// per wishlisted game only adds noise. Back off, then try again later.
+const BLOCK_COOLDOWN_MS = 60 * 60 * 1000;
+let blockedUntil = 0;
+
 async function request(path: string): Promise<string | null> {
+  if (Date.now() < blockedUntil) return null;
   await throttle();
   const res = await fetch(`${BASE}${path}`, {
     headers: {
@@ -89,6 +95,12 @@ async function request(path: string): Promise<string | null> {
 
   if (!res.ok) {
     console.warn(`[DekuDeals] ${res.status} for ${path}`);
+    // A 403 on the session-minting page (not just the search facet) means the
+    // whole site is refusing us, so stop for an hour instead of retrying.
+    if (res.status === 403 && path === '/ccpa') {
+      blockedUntil = Date.now() + BLOCK_COOLDOWN_MS;
+      console.warn('[DekuDeals] blocked — pausing requests for 1 hour');
+    }
     return null;
   }
   return res.text();
@@ -178,6 +190,8 @@ export async function lookupDekuSlug(title: string): Promise<string | null> {
     return null; // not cached — a transient network failure should be retried
   }
 
+  // Don't memoize a miss caused by the block; retry once the cooldown ends.
+  if (slug == null && Date.now() < blockedUntil) return null;
   slugCache.set(key, slug);
   return slug;
 }

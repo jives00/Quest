@@ -6,7 +6,7 @@
  * For every user who has marked a game as 'completed' (via game_status or
  * game_completions), and where the game has no existing tracked playtime, this
  * script:
- *   1. Uses already-cached hltb_main_hours if present, otherwise fetches HLTB live.
+ *   1. Uses already-cached hltb_main_hours if present, otherwise fetches IGDB time-to-beat live.
  *   2. Inserts a playtime_totals row with source='hltb'.
  *
  * Safe to re-run — games with any existing playtime_totals row are skipped.
@@ -19,7 +19,7 @@ config({ path: join(__dirname, '../../../.env') });
 import { RowDataPacket, ResultSetHeader } from 'mysql2/promise';
 import { getPool } from '../src/db';
 import { maybePopulateHltbPlaytime } from '../src/services/games.service';
-import { searchHltb } from '../src/services/hltb.client';
+import { getTimeToBeat } from '../src/services/igdb.client';
 
 const DELAY_MS = 1200;
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
@@ -34,7 +34,7 @@ async function main() {
 
   // All completed (user_id, game_id) pairs — no HLTB filter, we'll fetch live if needed
   const [rows] = await pool.query<RowDataPacket[]>(
-    `SELECT DISTINCT t.user_id, t.game_id, g.title, g.hltb_main_hours
+    `SELECT DISTINCT t.user_id, t.game_id, g.title, g.igdb_id, g.hltb_main_hours
        FROM (
          SELECT user_id, game_id FROM game_status WHERE status = 'completed'
          UNION
@@ -51,7 +51,7 @@ async function main() {
   let noData = 0;
 
   for (let i = 0; i < rows.length; i++) {
-    const row = rows[i] as { user_id: number; game_id: number; title: string; hltb_main_hours: number | null };
+    const row = rows[i] as { user_id: number; game_id: number; title: string; igdb_id: number | null; hltb_main_hours: number | null };
     const { user_id: userId, game_id: gameId, title } = row;
     let hltbHours = row.hltb_main_hours != null ? Number(row.hltb_main_hours) : null;
 
@@ -70,9 +70,9 @@ async function main() {
 
     // Fetch HLTB live if not cached yet
     if (hltbHours === null) {
-      process.stdout.write(`fetching HLTB… `);
+      process.stdout.write(`fetching IGDB time-to-beat… `);
       try {
-        const result = await searchHltb(title);
+        const result = row.igdb_id ? await getTimeToBeat(row.igdb_id) : null;
         if (result?.mainStoryHours) {
           hltbHours = result.mainStoryHours;
           // Persist so future calls don't re-fetch

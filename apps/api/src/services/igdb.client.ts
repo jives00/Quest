@@ -341,3 +341,44 @@ export async function getGameMedia(igdbId: number): Promise<IgdbGameMedia> {
     screenshotImageIds: (game.screenshots ?? []).map(s => s.image_id),
   };
 }
+
+// ---------------------------------------------------------------------------
+// Time to beat (official replacement for the unofficial HowLongToBeat client)
+// ---------------------------------------------------------------------------
+
+export interface IgdbTimeToBeat {
+  /** Rushed run to the credits, hours. Maps to the old HLTB "main story". */
+  mainStoryHours: number | null;
+  /** Normal run with some extras, hours. Maps to HLTB "main + extras". */
+  mainExtraHours: number | null;
+  /** 100% completion, hours. */
+  completionistHours: number | null;
+}
+
+/** seconds -> hours, one decimal; null for missing or non-positive. */
+function secondsToHours(secs: number | null | undefined): number | null {
+  if (!secs || secs <= 0) return null;
+  return Math.round((secs / 3600) * 10) / 10;
+}
+
+/**
+ * IGDB's crowd-sourced time-to-beat (`game_time_to_beats`, values in seconds).
+ * Returns null when IGDB has no submissions for the game. Throws on API errors
+ * so callers can tell "no data" from "lookup failed".
+ */
+export async function getTimeToBeat(igdbId: number): Promise<IgdbTimeToBeat | null> {
+  const rows = await post<
+    { game_id: number; hastily?: number; normally?: number; completely?: number }[]
+  >(
+    'game_time_to_beats',
+    `fields game_id,hastily,normally,completely,count; where game_id = ${Math.trunc(igdbId)}; limit 1;`,
+  );
+  const r = rows[0];
+  if (!r) return null;
+  const result = {
+    mainStoryHours: secondsToHours(r.hastily),
+    mainExtraHours: secondsToHours(r.normally),
+    completionistHours: secondsToHours(r.completely),
+  };
+  return result.mainStoryHours || result.mainExtraHours || result.completionistHours ? result : null;
+}

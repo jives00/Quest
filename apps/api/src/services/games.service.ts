@@ -4,6 +4,7 @@ import {
   searchGames as igdbSearch,
   searchRecentReleases as igdbSearchRecent,
   getGameById as igdbGetById,
+  getTimeToBeat as igdbGetTimeToBeat,
   getGameMedia as igdbGetMedia,
   coverUrl,
   IgdbGame,
@@ -20,7 +21,6 @@ import { searchGames as rawgSearch, isRawgEnabled } from './rawg.client';
 import { fetchAppDetails, fetchReviewSummary } from './steam-store.client';
 import { getGameAchievementsV1, getPlayerAchievements } from './steam.client';
 import { getTrueSteamAchievementGroups } from './tsa.client';
-import { searchHltb, isHltbEnabled } from './hltb.client';
 import { lookupGame, getPriceOverview, isItadEnabled } from './itad.client';
 import { resolvePriceSource } from './pricing.service';
 import { getMetaPrice, lookupMetaAppId } from './meta-store.client';
@@ -693,26 +693,32 @@ export async function enrichGame(gameId: number): Promise<boolean> {
     }
   }
 
-  // HLTB — only when enabled and main hours not yet set (or not manually set)
-  if (isHltbEnabled() && (!isManual || row.hltb_main_hours == null)) {
+  // Playtime estimates — IGDB time-to-beat (HowLongToBeat's unofficial API
+  // stopped working). Only fills columns that are still empty, so values
+  // entered by hand are never overwritten. Columns keep their hltb_* names.
+  const needsTimes =
+    row.hltb_main_hours == null ||
+    row.hltb_main_extra_hours == null ||
+    row.hltb_completionist_hours == null;
+  if (igdbId && needsTimes && (!isManual || row.hltb_main_hours == null)) {
     try {
-      const hltb = await searchHltb(title);
-      if (hltb) {
-        if (hltb.mainStoryHours !== null && row.hltb_main_hours == null) {
+      const ttb = await igdbGetTimeToBeat(igdbId);
+      if (ttb) {
+        if (ttb.mainStoryHours !== null && row.hltb_main_hours == null) {
           sets.push('hltb_main_hours = ?');
-          params.push(hltb.mainStoryHours);
+          params.push(ttb.mainStoryHours);
         }
-        if (hltb.mainExtraHours !== null && row.hltb_main_extra_hours == null) {
+        if (ttb.mainExtraHours !== null && row.hltb_main_extra_hours == null) {
           sets.push('hltb_main_extra_hours = ?');
-          params.push(hltb.mainExtraHours);
+          params.push(ttb.mainExtraHours);
         }
-        if (hltb.completionistHours !== null && row.hltb_completionist_hours == null) {
+        if (ttb.completionistHours !== null && row.hltb_completionist_hours == null) {
           sets.push('hltb_completionist_hours = ?');
-          params.push(hltb.completionistHours);
+          params.push(ttb.completionistHours);
         }
       }
     } catch (err) {
-      console.error('HLTB enrichment failed:', err);
+      console.error('IGDB time-to-beat failed:', err);
     }
   }
 
